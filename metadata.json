@@ -1,0 +1,6 @@
+{
+  "name": "SLM AI",
+  "description": "Futuristic bilingual Bangla and English AI voice assistant powered by Gemini with smart app launching, YouTube search, and customizable voice personas.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

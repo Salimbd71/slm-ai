@@ -1,0 +1,128 @@
+name: Build and Release Android APKs
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version name (e.g. 1.0.0) or "auto" to read from app/build.gradle.kts'
+        required: true
+        default: 'auto'
+        type: string
+      build_debug:
+        description: 'Debug APK'
+        required: false
+        default: false
+        type: boolean
+      build_release:
+        description: 'Release APK'
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build_and_release:
+    name: Build Selected APK Variants
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Validate Build Type Selection
+        run: |
+          if [ "${{ inputs.build_debug }}" != "true" ] && [ "${{ inputs.build_release }}" != "true" ]; then
+            echo "::error::No build type selected. Please select at least one of 'Debug APK' or 'Release APK'."
+            exit 1
+          fi
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+          cache: 'gradle'
+
+      - name: Resolve Version Name
+        id: resolve_version
+        run: |
+          INPUT_VERSION="${{ inputs.version }}"
+          if [ "$INPUT_VERSION" = "auto" ] || [ -z "$INPUT_VERSION" ]; then
+            VERSION=$(grep -E 'versionName\s*=' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+\.[0-9]+(\.[0-9]+)?' | head -n1)
+            if [ -z "$VERSION" ]; then
+              VERSION="1.0.0"
+            fi
+          else
+            VERSION="$INPUT_VERSION"
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Resolved version: $VERSION"
+
+      - name: Select Gradle Runner
+        id: gradle_runner
+        run: |
+          if [ -f "./gradlew" ]; then
+            chmod +x ./gradlew
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+          else
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Prepare Signing Keystore (Release)
+        if: ${{ inputs.build_release }}
+        run: |
+          if [ -z "${{ secrets.MASTER_KEYSTORE_BASE64 }}" ]; then
+            echo "::error::MASTER_KEYSTORE_BASE64 secret is missing for Release build."
+            exit 1
+          fi
+          echo "${{ secrets.MASTER_KEYSTORE_BASE64 }}" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
+
+      - name: Build Debug APK
+        if: ${{ inputs.build_debug }}
+        run: |
+          ${{ steps.gradle_runner.outputs.cmd }} :app:assembleDebug -PversionName="${{ steps.resolve_version.outputs.version }}"
+          mkdir -p "${{ github.workspace }}/dist-apks/debug"
+          cp app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/dist-apks/debug/slm-ai-v${{ steps.resolve_version.outputs.version }}-debug.apk"
+
+      - name: Build Release APK
+        if: ${{ inputs.build_release }}
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.MASTER_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.MASTER_KEY_PASSWORD }}
+        run: |
+          ${{ steps.gradle_runner.outputs.cmd }} :app:assembleRelease -PversionName="${{ steps.resolve_version.outputs.version }}"
+          mkdir -p "${{ github.workspace }}/dist-apks/release"
+          cp app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/dist-apks/release/slm-ai-v${{ steps.resolve_version.outputs.version }}-release.apk"
+
+      - name: Upload Debug APK Artifact
+        if: ${{ inputs.build_debug }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: slm-ai-v${{ steps.resolve_version.outputs.version }}-debug-apk
+          path: dist-apks/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK Artifact
+        if: ${{ inputs.build_release }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: slm-ai-v${{ steps.resolve_version.outputs.version }}-release-apk
+          path: dist-apks/release/*.apk
+          if-no-files-found: error
+
+      - name: Create GitHub Release
+        if: ${{ inputs.build_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.resolve_version.outputs.version }}
+          name: SLM AI v${{ steps.resolve_version.outputs.version }}
+          generate_release_notes: true
+          files: |
+            dist-apks/release/*.apk
+
+      - name: Clean Up Temporary Keystore
+        if: always() && inputs.build_release
+        run: rm -f "${{ github.workspace }}/my-upload-key.jks"
