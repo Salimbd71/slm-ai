@@ -18,6 +18,11 @@ on:
         required: false
         default: true
         type: boolean
+      enable_admob:
+        description: 'AdMob Ads (Banner & Interstitial with Test IDs)'
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -72,17 +77,40 @@ jobs:
 
       - name: Prepare Signing Keystore (Release)
         if: ${{ inputs.build_release }}
+        env:
+          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
+          STORE_PASSWORD: ${{ secrets.MASTER_STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.MASTER_KEY_PASSWORD }}
         run: |
           if [ -z "${{ secrets.MASTER_KEYSTORE_BASE64 }}" ]; then
             echo "::error::MASTER_KEYSTORE_BASE64 secret is missing for Release build."
             exit 1
           fi
-          echo "${{ secrets.MASTER_KEYSTORE_BASE64 }}" | base64 --decode > "${{ github.workspace }}/my-upload-key.jks"
+          echo "${{ secrets.MASTER_KEYSTORE_BASE64 }}" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_PATH"
+          if ! keytool -list -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+            SOURCE_ALIAS=""
+            if keytool -list -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" -alias master_upload >/dev/null 2>&1; then
+              SOURCE_ALIAS="master_upload"
+            else
+              SOURCE_ALIAS=$(keytool -list -keystore "$KEYSTORE_PATH" -storepass "$STORE_PASSWORD" | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | xargs)
+            fi
+            if [ -z "$SOURCE_ALIAS" ]; then
+              echo "::error::No PrivateKeyEntry found in MASTER_KEYSTORE_BASE64 keystore."
+              exit 1
+            fi
+            echo "Normalizing keystore alias '$SOURCE_ALIAS' -> 'upload' for Gradle release signing"
+            keytool -changealias \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$STORE_PASSWORD" \
+              -alias "$SOURCE_ALIAS" \
+              -destalias upload \
+              -keypass "$KEY_PASSWORD"
+          fi
 
       - name: Build Debug APK
         if: ${{ inputs.build_debug }}
         run: |
-          ${{ steps.gradle_runner.outputs.cmd }} :app:assembleDebug -PversionName="${{ steps.resolve_version.outputs.version }}"
+          ${{ steps.gradle_runner.outputs.cmd }} :app:assembleDebug -PversionName="${{ steps.resolve_version.outputs.version }}" -PenableAdmob=${{ inputs.enable_admob }}
           mkdir -p "${{ github.workspace }}/dist-apks/debug"
           cp app/build/outputs/apk/debug/app-debug.apk "${{ github.workspace }}/dist-apks/debug/slm-ai-v${{ steps.resolve_version.outputs.version }}-debug.apk"
 
@@ -93,7 +121,7 @@ jobs:
           STORE_PASSWORD: ${{ secrets.MASTER_STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.MASTER_KEY_PASSWORD }}
         run: |
-          ${{ steps.gradle_runner.outputs.cmd }} :app:assembleRelease -PversionName="${{ steps.resolve_version.outputs.version }}"
+          ${{ steps.gradle_runner.outputs.cmd }} :app:assembleRelease -PversionName="${{ steps.resolve_version.outputs.version }}" -PenableAdmob=${{ inputs.enable_admob }}
           mkdir -p "${{ github.workspace }}/dist-apks/release"
           cp app/build/outputs/apk/release/app-release.apk "${{ github.workspace }}/dist-apks/release/slm-ai-v${{ steps.resolve_version.outputs.version }}-release.apk"
 

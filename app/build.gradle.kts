@@ -18,6 +18,9 @@ android {
     versionCode = 1
     versionName = project.findProperty("versionName")?.toString() ?: "1.0.0"
 
+    val enableAdmob = project.findProperty("enableAdmob")?.toString()?.toBooleanStrictOrNull() ?: true
+    buildConfigField("boolean", "ENABLE_ADMOB", enableAdmob.toString())
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 
@@ -124,6 +127,7 @@ dependencies {
   // implementation(libs.logging.interceptor)
   // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
+  implementation(libs.play.services.ads)
   // implementation(libs.play.services.location)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
